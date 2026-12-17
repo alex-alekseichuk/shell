@@ -5,6 +5,8 @@
 #include "lexer.h"
 #include "parser.h"
 
+#include <stdio.h>
+
 #define LAST_PROC_ADDR(cmd) (&(cmd->procs[cmd->n-1]))
 
 int process_init(Process *proc) {
@@ -12,6 +14,33 @@ int process_init(Process *proc) {
     proc->argv = calloc(1, sizeof(char *));
     if (proc->argv == NULL) return 0;
     proc->argv[0] = NULL;
+
+    proc->envc = 0;
+    proc->envp = calloc(1, sizeof(char *));
+    if (proc->envp == NULL) return 0;
+    proc->envp[0] = NULL;
+
+    proc->stdin_filename = NULL;
+    proc->stdout_filename = NULL;
+
+    return 1;
+}
+
+int process_stdin(Process *proc, const char *arg) {
+    proc->stdin_filename = malloc(strlen(arg) + 1);
+    if (proc->stdin_filename == NULL) {
+        return 0;
+    }
+    strcpy(proc->stdin_filename, arg);
+    return 1;
+}
+
+int process_stdout(Process *proc, const char *arg) {
+    proc->stdout_filename = malloc(strlen(arg) + 1);
+    if (proc->stdout_filename == NULL) {
+        return 0;
+    }
+    strcpy(proc->stdout_filename, arg);
     return 1;
 }
 
@@ -29,21 +58,41 @@ int process_add_arg(Process *proc, const char *arg) {
 }
 
 int process_add_var(Process *proc, const char *var_name, const char *var_value) {
-    // TODO
-    (void)proc;
-    (void)var_name;
-    (void)var_value;
+    char **new_envp = realloc(proc->envp, (size_t)(proc->envc + 2) * sizeof(char *));
+    if (new_envp == NULL) {
+        return 0;
+    }
+    proc->envp = new_envp;
+
+    // TODO: string builder
+    proc->envp[proc->envc] = malloc(strlen(var_name) + strlen(var_value) + 2);
+    strcpy(proc->envp[proc->envc], var_name);
+    strcat(proc->envp[proc->envc], "=");
+    strcat(proc->envp[proc->envc], var_value);
+
+    proc->envc++;
+    proc->envp[proc->envc] = NULL;
     return 1;
 }
 
 void process_free(Process *proc) {
-    if (proc->argv == NULL) return;
-    for (int i = 0; i < proc->argc; i++) {
-        free(proc->argv[i]);
+    if (proc->argv != NULL) {
+        for (int i = 0; i < proc->argc; i++) {
+            free(proc->argv[i]);
+        }
+        free(proc->argv);
+        proc->argv = NULL;
     }
-    free(proc->argv);
-    proc->argv = NULL;
     proc->argc = 0;
+
+    if (proc->envp != NULL) {
+        for (int i = 0; i < proc->envc; i++) {
+            free(proc->envp[i]);
+        }
+        free(proc->envp);
+        proc->envp = NULL;
+    }
+    proc->envc = 0;
 }
 
 void command_init(Command *cmd) {
@@ -81,6 +130,9 @@ typedef enum parser_mode_e {
     EQ,
     VARS,
     ARGS,
+    STDIN_FILENAME,
+    STDOUT_FILENAME,
+    STD_IN_OUT,
 } parser_mode_t;
 
 #define MAX_VAR_NAME 256
@@ -143,6 +195,14 @@ int handle_token(void *context, token_type type, const char *str, size_t len) {
                     if (!process_add_arg(LAST_PROC_ADDR(cmd), parser->var_name)) return 0;
                     parser->mode = NO_PROC;
                     break;
+                case TOKEN_FROM:
+                    if (!process_add_arg(LAST_PROC_ADDR(cmd), parser->var_name)) return 0;
+                    parser->mode = STDIN_FILENAME;
+                    break;
+                case TOKEN_TO:
+                    if (!process_add_arg(LAST_PROC_ADDR(cmd), parser->var_name)) return 0;
+                    parser->mode = STDOUT_FILENAME;
+                    break;
                 case TOKEN_FINISH:
                     if (!process_add_arg(LAST_PROC_ADDR(cmd), parser->var_name)) return 0;
                     parser->mode = ARGS;
@@ -187,6 +247,49 @@ int handle_token(void *context, token_type type, const char *str, size_t len) {
                 case TOKEN_PIPE:
                     parser->mode = NO_PROC;
                     break;
+                case TOKEN_FROM:
+                    parser->mode = STDIN_FILENAME;
+                    break;
+                case TOKEN_TO:
+                    parser->mode = STDOUT_FILENAME;
+                    break;
+                case TOKEN_FINISH:
+                    break;
+                default:
+                    return 0;
+            }
+            break;
+        case STDIN_FILENAME:
+            switch (type) {
+                case TOKEN_STR:
+                    parser->mode = STD_IN_OUT;
+                    if (!process_stdin(LAST_PROC_ADDR(cmd), str)) return 0;
+                    break;
+                default:
+                    return 0;
+            }
+            break;
+        case STDOUT_FILENAME:
+            switch (type) {
+                case TOKEN_STR:
+                    parser->mode = STD_IN_OUT;
+                    if (!process_stdout(LAST_PROC_ADDR(cmd), str)) return 0;
+                    break;
+                default:
+                    return 0;
+            }
+            break;
+        case STD_IN_OUT:
+            switch (type) {
+                case TOKEN_PIPE:
+                    parser->mode = NO_PROC;
+                    break;
+                case TOKEN_FROM:
+                    parser->mode = STDIN_FILENAME;
+                    break;
+                case TOKEN_TO:
+                    parser->mode = STDOUT_FILENAME;
+                    break;
                 case TOKEN_FINISH:
                     break;
                 default:
@@ -198,7 +301,7 @@ int handle_token(void *context, token_type type, const char *str, size_t len) {
     return 1;
 }
 
-int parser_parse(const char *line, Command *cmd) {
+int parse_line(const char *line, Command *cmd) {
     command_free(cmd);
     Parser parser = {.cmd = cmd, .mode = NO_PROC};
 

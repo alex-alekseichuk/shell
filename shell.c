@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 #define _POSIX_C_SOURCE 200809L
 
 #include <ctype.h>
@@ -8,6 +9,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/wait.h>
+#include <fcntl.h>
 
 #include "lexer.h"
 #include "parser.h"
@@ -49,7 +51,7 @@ int input_command(Command *cmd) {
             return 0;
         }
 
-        if (!parser_parse(line, cmd)) {
+        if (!parse_line(line, cmd)) {
             printf("Incorrect command\n");
             continue;
         }
@@ -167,7 +169,7 @@ int main(void) {
                 }
                 // Close every pipe fd inherited from the parent, including
                 // the original ends of the pipes just dup2'd into 0/1.
-                // Otherwise this child keeps a write end of an upstream
+                // Otherwise, this child keeps a write end of an upstream
                 // pipe open and that pipe never reaches EOF.
                 for (int j = 0; j < 2; ++j) {
                     for (int k = 0; k < 2; ++k) {
@@ -177,7 +179,28 @@ int main(void) {
                         }
                     }
                 }
-                execvp(cmd.procs[i].argv[0], cmd.procs[i].argv);
+
+                Process *p = &(cmd.procs[i]);
+
+                if (p->stdin_filename != NULL) {
+                    close(STDIN_FILENO);
+                    if (-1 == open(p->stdin_filename, O_RDONLY)) {
+                        printf("Can't open file %s for reading: errno=%d, error=%s\n",
+                            p->stdin_filename, errno, strerror(errno));
+                        exit(EXIT_FAILURE);
+                    }
+                }
+
+                if (p->stdout_filename != NULL) {
+                    close(STDOUT_FILENO);
+                    if (-1 == open(p->stdout_filename, O_CREAT|O_WRONLY|O_TRUNC, S_IRWXU)) {
+                        printf("Can't open file %s for writing: errno=%d, error=%s\n",
+                            p->stdout_filename, errno, strerror(errno));
+                        exit(EXIT_FAILURE);
+                    }
+                }
+
+                execvpe(p->argv[0], p->argv, p->envp);
                 exit(EXIT_FAILURE);
             }
 
